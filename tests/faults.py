@@ -43,7 +43,7 @@ def gpu_without_driver(context: Context) -> None:
 
 
 def one_wrong_number(context: Context) -> None:
-    """One of 16,384 values of a convolution is slightly off, only in 32 bits."""
+    """One of 65,536 values of a convolution is slightly off, only in 32 bits."""
     real = F.conv2d
 
     def broken(*args: Any, **kwargs: Any) -> Tensor:

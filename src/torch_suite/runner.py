@@ -255,8 +255,9 @@ def merge(spec: Spec, device: str, outcomes: Sequence[Outcome], started: float) 
         duration_s=round(time.monotonic() - started, 2),
     )
     failed = [outcome for outcome in outcomes if outcome["status"] == "failed"]
-    # Show the rank that found something, not one that only waited for it or was stopped.
-    order = {None: 0, "crash": 1, "timeout": 2, "stopped": 3}
+    # Show the rank that found something first. When one rank fails, the others often follow with a
+    # lost connection or a time-out, and that is not the cause.
+    order = {None: 0, "error": 1, "crash": 2, "timeout": 3, "stopped": 4}
     failed.sort(key=lambda outcome: order[outcome.get("cause")])
     skipped = [outcome for outcome in outcomes if outcome["status"] == "skipped"]
     shown = (failed or skipped or outcomes)[0]
@@ -267,7 +268,7 @@ def merge(spec: Spec, device: str, outcomes: Sequence[Outcome], started: float) 
     if failed:
         if len(outcomes) > 1:
             result.reason = f"rank {shown['rank']}: {shown['reason']}"
-            also = sorted(o["rank"] for o in failed[1:] if o.get("cause") != "stopped")
+            also = [o["rank"] for o in failed[1:] if o.get("cause") == shown.get("cause")]
             if also:
                 result.reason += f" (rank {', '.join(map(str, also))} failed too)"
         result.look_at = list(spec.on_failure)

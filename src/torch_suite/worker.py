@@ -91,6 +91,7 @@ def execute(entry: str, prepare: Callable[[], Context]) -> dict[str, Any]:
     except Exception as error:
         outcome.update(
             status="failed",
+            cause="error",
             reason=f"{type(error).__name__}: {error}".strip(),
             traceback=traceback.format_exc(),
         )

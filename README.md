@@ -104,8 +104,9 @@ Without this a machine with a broken driver could pass on its CPU.
 
 ## Several machines, Slurm and Kubernetes
 
-Start the suite with `torchrun`, with the same command on each machine. The distributed tests then
-run over all of them. Rank 0 prints the results.
+Start the suite with `torchrun` on each machine. Only `--node-rank` differs: 0 on the first machine,
+1 on the second. The distributed tests then run over all of them, and the first machine prints the
+results.
 
 ```bash
 torchrun --nnodes=2 --nproc-per-node=8 --node-rank=0 \

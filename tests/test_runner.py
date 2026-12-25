@@ -110,9 +110,9 @@ def test_a_hang_ends_and_leaves_nothing_behind(
 ) -> None:
     pid_file = tmp_path / "pid"
     monkeypatch.setenv("CHILD_PID_FILE", str(pid_file))
-    result = run_one(make_spec("samples:hangs_with_a_child"), Options(timeout_s=20))
+    result = run_one(make_spec("samples:hangs_with_a_child"), Options(timeout_s=30))
     assert result.status == "failed"
-    assert result.reason == "no result after 20 seconds (time-out)"
+    assert result.reason == "no result after 30 seconds (time-out)"
     child = int(pid_file.read_text(encoding="utf-8"))
     deadline = time.monotonic() + 10
     while _is_running(child) and time.monotonic() < deadline:
