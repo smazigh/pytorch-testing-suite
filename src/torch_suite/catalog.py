@@ -102,7 +102,7 @@ SPECS: tuple[Spec, ...] = (
         kind="device",
         entry="torch_suite.checks.precision:run",
         checks=(
-            "Under autocast, matrix work runs in 16 bits and softmax and loss stay in 32 bits. "
+            "Under autocast, matrix products run in 16 bits and the loss stays in 32 bits. "
             "Training in mixed precision ends close to full precision. The gradient scaler skips "
             "a step whose gradients overflow, and lowers its scale."
         ),
