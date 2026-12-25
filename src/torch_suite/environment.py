@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import platform
@@ -55,10 +56,13 @@ def collect() -> dict[str, Any]:
     info["cuda_build"] = torch.version.cuda
     if torch.cuda.is_available():
         for index in range(torch.cuda.device_count()):
-            properties = torch.cuda.get_device_properties(index)
-            info["gpus"].append(
-                {"name": properties.name, "memory_gb": round(properties.total_memory / 1e9, 1)}
-            )
+            gpu: dict[str, Any] = {"name": "unknown", "memory_gb": None}
+            # A GPU that another process holds may refuse to answer, but it is still there.
+            with contextlib.suppress(RuntimeError):
+                properties = torch.cuda.get_device_properties(index)
+                gpu["name"] = properties.name
+                gpu["memory_gb"] = round(properties.total_memory / 1e9, 1)
+            info["gpus"].append(gpu)
     return info
 
 

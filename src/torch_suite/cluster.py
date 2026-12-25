@@ -27,6 +27,8 @@ if TYPE_CHECKING:
 
 # How much longer than the test itself we wait for news from another rank.
 PATIENCE_S = 60.0
+# The first import of PyTorch from a network disk can take minutes on a cold machine.
+FIRST_PATIENCE_S = 300.0
 
 
 @dataclass(frozen=True)
@@ -114,14 +116,15 @@ class Team:
 
 def gpus_of_each_machine(team: Team, gpus: int) -> list[int]:
     """How many GPUs each machine offers. Every rank gets the same list."""
-    answers = team.gather("gpus", json.dumps([team.place.node, gpus]))
-    machines: dict[int, int] = {}
-    for answer in answers:
-        if answer is not None:
-            node, count = json.loads(answer)
-            machines[node] = count
-    counts = [machines[node] for node in sorted(machines)]
-    everyone: list[int] = json.loads(team.tell("gpu-list", json.dumps(counts)))
+    answers = team.gather("gpus", json.dumps([team.place.node, gpus]), FIRST_PATIENCE_S)
+    silent = [str(rank) for rank, answer in enumerate(answers) if answer is None]
+    if silent:
+        raise SystemExit(
+            f"torch-suite: no sign of rank {', '.join(silent)} after {FIRST_PATIENCE_S:g} seconds"
+        )
+    machines = dict(json.loads(answer) for answer in answers if answer is not None)
+    counts = json.dumps([machines[node] for node in sorted(machines)])
+    everyone: list[int] = json.loads(team.tell("gpu-list", counts, FIRST_PATIENCE_S + PATIENCE_S))
     return everyone
 
 
@@ -166,7 +169,8 @@ def _run_one(team: Team, spec: Spec, options: Options, number: int, shared: Path
     if spec.kind != "host" or place.local_rank == 0:
         with tempfile.TemporaryDirectory(prefix="torch-suite-") as own:
             folder = shared / f"{number}" if folder_is_shared else Path(own)
-            folder.mkdir(exist_ok=True)
+            # A network disk may show the folder of rank 0 late.
+            folder.mkdir(parents=True, exist_ok=True)
             outcome = _run_rank(team, spec, options, number, folder)
 
     patience = options.timeout_for(spec) + PATIENCE_S

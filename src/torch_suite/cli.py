@@ -204,6 +204,8 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     started_at = datetime.now(UTC).isoformat(timespec="seconds")
     info = environment.describe()
     if info["torch"] is None:
+        # Without PyTorch this process cannot reach the others, so it speaks for itself.
+        leader = True
         say(f"PyTorch cannot be imported: {info['torch_error']}")
         say("Only 'install' runs until that is fixed.")
         specs, place = [BY_ID["install"]], None
@@ -221,7 +223,7 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         wanted = max(wanted, place.local_world_size)
     if gpus < wanted:
         on = "every machine needs" if info.get("machines", 1) > 1 else "this run needs"
-        say(f"{on.capitalize()} {wanted} GPU, but PyTorch sees {gpus}.")
+        say(f"{on.capitalize()} {wanted} GPU{'s' if wanted > 1 else ''}, but PyTorch sees {gpus}.")
         say("Run 'torch-suite run install' to find out why.")
         results = []
         code = EXIT_NOT_CHECKED
