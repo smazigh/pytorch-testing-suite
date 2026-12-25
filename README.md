@@ -127,11 +127,15 @@ torchrun --nnodes=2 --nproc-per-node=8 --node-rank=0 \
 
 ## What has been tried, and what has not
 
-Tried on Linux, on the CPU with gloo: Python 3.13 with PyTorch 2.16.0.
+Tried on Linux with Python 3.13 and PyTorch 2.16.0, on the CPU with gloo:
 
-Not tried: any GPU, NCCL, a real network between machines, AMD GPUs, macOS and Windows. The GPU
-paths follow the PyTorch documentation, but nobody has run them yet. Expect to find something, and
-please open an issue.
+- Every test that needs no GPU passes on a healthy machine.
+- Every one of them fails when the matching part of the machine is broken on purpose.
+- `torchrun` works with two processes on one machine, also when they play two machines.
+
+Not tried: any GPU, NCCL, a real network between machines, PyTorch 2.8 to 2.15, AMD GPUs, macOS and
+Windows. The GPU paths follow the PyTorch documentation, but nobody has run them yet. Expect to
+find something, and please open an issue.
 
 The speeds in the report are for information. They never decide between pass and fail.
 
@@ -139,7 +143,7 @@ The speeds in the report are for information. They never decide between pass and
 
 ```bash
 pip install -e ".[dev]"
-pytest                    # everything
+pytest                    # everything, some minutes
 pytest -m "not workers"   # without real worker processes, a few seconds
 ruff check . && ruff format --check . && mypy
 ```
