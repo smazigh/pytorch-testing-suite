@@ -1,0 +1,51 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "pytorch-testing-suite"
+description = "Check that PyTorch works correctly on a machine or cluster, with a clear pass or fail"
+readme = "README.md"
+requires-python = ">=3.11"
+dynamic = ["version"]
+keywords = ["pytorch", "gpu", "ddp", "fsdp", "nccl", "acceptance-test", "kubernetes", "slurm"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Intended Audience :: System Administrators",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: System :: Hardware",
+]
+dependencies = [
+    "numpy>=1.26",
+    "torch>=2.8,<3",
+]
+
+[project.optional-dependencies]
+dev = [
+    "mypy>=1.18",
+    "pytest>=8.4",
+    "pytest-cov>=6",
+    "pyyaml>=6",
+    "ruff>=0.14",
+]
+
+[project.scripts]
+torch-suite = "torch_suite.cli:main"
+
+[project.urls]
+Source = "https://github.com/smazigh/pytorch-testing-suite"
+Changelog = "https://github.com/smazigh/pytorch-testing-suite/blob/main/CHANGELOG.md"
+
+[tool.hatch.version]
+path = "src/torch_suite/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/torch_suite"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src", "tests", "examples", "README.md", "CHANGELOG.md", "pyproject.toml"]
