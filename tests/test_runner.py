@@ -129,6 +129,16 @@ def _is_running(pid: int) -> bool:
 
 
 @pytest.mark.workers
+def test_reduced_precision_is_always_off(
+    make_spec: MakeSpec, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Some containers set this, and it switches TF32 on for matrix products.
+    monkeypatch.setenv("TORCH_ALLOW_TF32_CUBLAS_OVERRIDE", "1")
+    result = run_one(make_spec("samples:calculates_in_full_precision"), Options())
+    assert result.status == "passed", result.reason
+
+
+@pytest.mark.workers
 def test_one_failing_rank_ends_the_test_early(make_spec: MakeSpec) -> None:
     started = time.monotonic()
     result = run_one(make_spec("samples:one_rank_fails", "distributed"), Options())

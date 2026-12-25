@@ -9,6 +9,7 @@ import sys
 import time
 from pathlib import Path
 
+import torch
 import torch.distributed as dist
 
 from torch_suite.worker import Context
@@ -63,3 +64,11 @@ def odd_ranks_fail_and_rank_0_takes_longer(context: Context) -> None:
     if context.rank % 2:
         context.fail("bad GPU")
     time.sleep(3 if context.rank == 0 else 0)
+
+
+def calculates_in_full_precision(context: Context) -> None:
+    context.expect(
+        not torch.backends.cuda.matmul.allow_tf32 and not torch.backends.cudnn.allow_tf32,
+        "TF32 is off",
+        "TF32 is on, so healthy GPUs would fail",
+    )

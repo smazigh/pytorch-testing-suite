@@ -18,9 +18,9 @@ from torch_suite.checks.models import (
 )
 from torch_suite.worker import Context
 
-# 32-bit numbers carry about 7 digits. These operations add up at most a few hundred products, so
-# a correct device stays well below this limit.
-TOLERANCE = 1e-5
+# 32-bit numbers carry about 7 digits, and a correct device usually stays below 1e-6. The limit
+# leaves room for fast convolution methods on GPUs, which round more.
+TOLERANCE = 1e-4
 
 
 def _matmul(inputs: Tensor) -> Tensor:

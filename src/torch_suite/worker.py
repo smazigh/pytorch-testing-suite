@@ -119,9 +119,23 @@ def meeting_point(address: str, world_size: int, timeout: timedelta) -> Store:
     return dist.FileStore(address, world_size)
 
 
+def use_full_precision() -> None:
+    """Switch off TF32, which reads only about 3 of the 7 digits of a 32-bit number.
+
+    PyTorch allows it for convolutions on NVIDIA GPUs unless told otherwise, and an environment
+    variable can allow it for matrix products too. Healthy GPUs would then fail the comparisons.
+    """
+    import torch
+
+    # Not the newer 'fp32_precision': together with that variable it trips a check in PyTorch.
+    torch.backends.cuda.matmul.allow_tf32 = False
+    torch.backends.cudnn.allow_tf32 = False
+
+
 def _prepare(args: argparse.Namespace, rank: int, world_size: int) -> Context:
     import torch
 
+    use_full_precision()
     device = torch.device("cpu")
     if args.device == "cuda":
         device = torch.device("cuda", int(os.environ.get("LOCAL_RANK", "0")))

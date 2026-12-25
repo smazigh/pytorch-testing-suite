@@ -29,7 +29,7 @@ dependencies = [
 dev = [
     "mypy>=1.18",
     "pytest>=8.4",
-    "pytest-cov>=6",
+    "pytest-cov>=7",
     "pyyaml>=6",
     "ruff>=0.14",
 ]
@@ -83,3 +83,4 @@ filterwarnings = ["error"]
 [tool.coverage.run]
 source = ["torch_suite"]
 branch = true
+patch = ["subprocess"]  # the tests themselves run in worker processes

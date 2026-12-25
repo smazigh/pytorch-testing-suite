@@ -66,8 +66,9 @@ SPECS: tuple[Spec, ...] = (
         kind="device",
         entry="torch_suite.checks.device:run_math",
         checks=(
-            "Matrix multiply, convolution, attention, softmax, sorting and gradients on the device "
-            "are compared with a double-precision reference that is calculated on the CPU."
+            "Matrix multiply, convolution, attention, softmax and gradients in full 32-bit "
+            "precision are compared with a 64-bit reference that is calculated on the CPU. Sorting "
+            "and copying must be exact."
         ),
         pass_means=(
             "The device returns right numbers, forward and backward, within normal rounding error."
@@ -93,8 +94,7 @@ SPECS: tuple[Spec, ...] = (
         pass_means="Forward pass, backward pass and optimizer work together: a model can learn.",
         on_failure=(
             "'device-math' failed too: fix that first.",
-            "Loss is NaN or infinite: look at the GPU (see 'device-math') and at environment "
-            "variables that change maths libraries, such as TORCH_BLAS_PREFER_CUBLASLT.",
+            "'device-math' passes: run 'stress' to look for errors that only come under load.",
             "Out of memory: another process may hold the GPU. Look at 'nvidia-smi'.",
         ),
     ),
@@ -195,6 +195,7 @@ SPECS: tuple[Spec, ...] = (
             "NCCL_SOCKET_IFNAME).",
             "On GPUs run again with NCCL_DEBUG=INFO, and compare with NCCL_P2P_DISABLE=1 and then "
             "NCCL_IB_DISABLE=1 to find the link that fails.",
+            "'No space left on device' from NCCL: /dev/shm is too small, see 'dataloader'.",
             "Wrong numbers and no error point to faulty hardware on the path.",
         ),
     ),
