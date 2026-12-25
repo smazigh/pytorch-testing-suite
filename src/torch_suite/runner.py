@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import signal
@@ -9,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -17,6 +18,7 @@ from typing import Any, Literal
 from torch_suite.catalog import Spec
 
 Status = Literal["passed", "failed", "skipped"]
+Outcome = dict[str, Any]
 
 EXIT_OK = 0
 EXIT_FAILED = 1
@@ -25,6 +27,7 @@ EXIT_NOT_CHECKED = 3
 EXIT_INTERRUPTED = 130
 
 LOG_LINES = 40
+LOG_RANKS = 3
 GRACE_S = 5.0
 
 
@@ -58,9 +61,13 @@ class Options:
     stress_seconds: float = 20.0
     workdir: Path | None = None
 
+    def timeout_for(self, spec: Spec) -> float:
+        timeout = self.timeout_s or spec.timeout_s
+        return max(timeout, self.stress_seconds + 60) if spec.id == "stress" else timeout
+
 
 def plan(spec: Spec, options: Options) -> tuple[str, int]:
-    """Return the device type and the number of processes for a test."""
+    """Return the device type and the number of processes for a test on one machine."""
     if spec.kind == "distributed":
         if options.device == "cuda" and options.gpus >= 2:
             return "cuda", min(options.nproc or options.gpus, options.gpus)
@@ -80,24 +87,110 @@ def exit_code(results: Sequence[Result]) -> int:
     return EXIT_OK
 
 
-def _worker_env(rank: int, world_size: int) -> dict[str, str]:
-    env = dict(os.environ)
-    env.update(
-        RANK=str(rank),
-        LOCAL_RANK=str(rank),
-        WORLD_SIZE=str(world_size),
-        PYTHONUNBUFFERED="1",
-    )
-    # CUDA reads this once, when it starts. Without it deterministic mode refuses to multiply.
-    env.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
+def local_environment(rank: int, world_size: int) -> dict[str, str]:
+    """The settings for a worker when all ranks are on this machine."""
+    changes = {"RANK": str(rank), "LOCAL_RANK": str(rank), "WORLD_SIZE": str(world_size)}
     if world_size > 1:
-        # All ranks are on this machine. The loopback interface always works, also when the host
-        # name does not resolve, which is common in containers and on laptops.
-        if sys.platform == "linux" and Path("/sys/class/net/lo").exists():
-            env.setdefault("GLOO_SOCKET_IFNAME", "lo")
+        # The loopback interface always works, also when the host name does not resolve, which is
+        # common in containers and on laptops.
+        if Path("/sys/class/net/lo").exists():
+            changes["GLOO_SOCKET_IFNAME"] = os.environ.get("GLOO_SOCKET_IFNAME", "lo")
         # One thread per rank, as torchrun does, so that ranks do not fight over the CPU.
-        env.setdefault("OMP_NUM_THREADS", "1")
-    return env
+        changes["OMP_NUM_THREADS"] = os.environ.get("OMP_NUM_THREADS", "1")
+    return changes
+
+
+def launch(
+    spec: Spec,
+    options: Options,
+    device: str,
+    environments: Mapping[int, Mapping[str, str]],
+    rendezvous: str,
+    shared: Path,
+    peer_failed: Callable[[], bool] = lambda: False,
+) -> list[Outcome]:
+    """Run some ranks of a test on this machine. ``environments`` maps each rank to its settings.
+
+    Returns one outcome for each rank, whatever happens to its process.
+    """
+    timeout = options.timeout_for(spec)
+    processes: dict[int, subprocess.Popen[bytes]] = {}
+    with tempfile.TemporaryDirectory(prefix="torch-suite-") as name:
+        folder = Path(name)
+        try:
+            for rank, changes in environments.items():
+                command = [
+                    sys.executable,
+                    "-P",  # Keep a folder named 'torch' in the current directory out of the way.
+                    "-m",
+                    "torch_suite.worker",
+                    spec.entry,
+                    *(["--distributed"] if spec.kind == "distributed" else []),
+                    f"--device={device}",
+                    f"--result={folder / f'{rank}.json'}",
+                    f"--workdir={shared}",
+                    f"--rendezvous={rendezvous}",
+                    f"--timeout={timeout}",
+                    f"--stress-seconds={options.stress_seconds}",
+                ]
+                # CUDA reads CUBLAS_WORKSPACE_CONFIG once, when it starts. Without it
+                # deterministic mode refuses to multiply matrices.
+                environment = {
+                    "CUBLAS_WORKSPACE_CONFIG": ":4096:8",
+                    **os.environ,
+                    "PYTHONUNBUFFERED": "1",
+                    **changes,
+                }
+                with (folder / f"{rank}.log").open("wb") as log:
+                    processes[rank] = subprocess.Popen(
+                        command,
+                        stdin=subprocess.DEVNULL,
+                        stdout=log,
+                        stderr=subprocess.STDOUT,
+                        env=environment,
+                        start_new_session=True,
+                    )
+            together = spec.kind == "distributed"
+            timed_out = _wait(list(processes.values()), timeout, together, peer_failed)
+        finally:
+            _stop(list(processes.values()))
+        return [
+            _outcome(folder, rank, process.returncode, timeout if timed_out else None)
+            for rank, process in processes.items()
+        ]
+
+
+def _wait(
+    processes: Sequence[subprocess.Popen[bytes]],
+    timeout: float,
+    together: bool,
+    peer_failed: Callable[[], bool],
+) -> bool:
+    """Wait for all ranks and return True on a time-out.
+
+    When a rank fails that works ``together`` with others, those may wait for it for ever. They get
+    a moment to notice. Ranks that work alone always run to the end, so that one bad GPU does not
+    hide a second one.
+    """
+    deadline = time.monotonic() + timeout
+    next_question = time.monotonic()
+    failed_at: float | None = None
+    while True:
+        codes = [process.poll() for process in processes]
+        if all(code is not None for code in codes):
+            return False
+        now = time.monotonic()
+        if together and failed_at is None:
+            broken = any(code not in (None, 0) for code in codes)
+            if not broken and now >= next_question:
+                broken = peer_failed()
+                next_question = now + 1
+            failed_at = now if broken else None
+        elif failed_at is not None and now - failed_at > GRACE_S:
+            return False
+        if now > deadline:
+            return True
+        time.sleep(0.05)
 
 
 def _stop(processes: Sequence[subprocess.Popen[bytes]]) -> None:
@@ -105,10 +198,8 @@ def _stop(processes: Sequence[subprocess.Popen[bytes]]) -> None:
     for signal_number in (signal.SIGTERM, signal.SIGKILL):
         for process in processes:
             if process.poll() is None:
-                try:
+                with contextlib.suppress(ProcessLookupError):
                     os.killpg(process.pid, signal_number)
-                except ProcessLookupError:
-                    pass
         deadline = time.monotonic() + GRACE_S
         while time.monotonic() < deadline:
             if all(process.poll() is not None for process in processes):
@@ -116,170 +207,105 @@ def _stop(processes: Sequence[subprocess.Popen[bytes]]) -> None:
             time.sleep(0.05)
 
 
-def _describe_exit(code: int) -> str:
-    if code < 0:
-        try:
-            name = signal.Signals(-code).name
-        except ValueError:
-            name = f"signal {-code}"
-        hints = {
-            "SIGKILL": " (often the out-of-memory killer)",
-            "SIGBUS": " (often a full /dev/shm)",
-            "SIGILL": " (this PyTorch build uses instructions that this CPU does not have)",
-        }
-        return f"the process was killed by {name}{hints.get(name, '')}"
-    return f"the process stopped with exit code {code} and gave no result"
+def _outcome(folder: Path, rank: int, code: int, timed_out_after: float | None) -> Outcome:
+    """Read what a rank wrote down, or say how it ended if it wrote nothing."""
+    log = (folder / f"{rank}.log").read_text(encoding="utf-8", errors="replace")
+    path = folder / f"{rank}.json"
+    if path.exists():
+        outcome: Outcome = json.loads(path.read_text(encoding="utf-8"))
+    else:
+        if timed_out_after is not None and code < 0:
+            reason, cause = f"no result after {timed_out_after:g} seconds (time-out)", "timeout"
+        elif code in (-signal.SIGTERM, -signal.SIGKILL) and timed_out_after is None:
+            # The runner ended it because another rank failed, or something outside did.
+            reason, cause = describe_exit(code), "stopped"
+        else:
+            reason, cause = describe_exit(code), "crash"
+        outcome = {"status": "failed", "reason": reason, "cause": cause, "traceback": None}
+        outcome.update(facts=[], measurements={})
+    outcome["rank"] = rank
+    outcome["log"] = log.strip().splitlines()[-LOG_LINES:]
+    return outcome
 
 
-def run_one(spec: Spec, options: Options) -> Result:
-    """Run one test from start to finish. Never raises because of what the test does."""
-    device, world_size = plan(spec, options)
+def describe_exit(code: int) -> str:
+    """Say in words how a process ended that gave no result."""
+    if code >= 0:
+        return f"the process stopped with exit code {code} and gave no result"
+    try:
+        name = signal.Signals(-code).name
+    except ValueError:
+        name = f"signal {-code}"
+    hints = {
+        "SIGKILL": " (often the out-of-memory killer)",
+        "SIGBUS": " (often a full /dev/shm)",
+        "SIGILL": " (this PyTorch build uses instructions that this CPU does not have)",
+    }
+    return f"the process was killed by {name}{hints.get(name, '')}"
+
+
+def merge(spec: Spec, device: str, outcomes: Sequence[Outcome], started: float) -> Result:
+    """Turn the outcomes of all ranks into one result. One failed rank fails the test."""
     result = Result(
         id=spec.id,
         title=spec.title,
         status="failed",
         device=device,
         backend={"cuda": "nccl", "cpu": "gloo"}[device] if spec.kind == "distributed" else None,
-        processes=world_size,
+        processes=len(outcomes),
+        duration_s=round(time.monotonic() - started, 2),
     )
-    if spec.needs_gpu and device != "cuda":
-        result.status = "skipped"
-        result.reason = "needs an NVIDIA GPU, and PyTorch sees none"
-        return result
-
-    timeout = options.timeout_s or spec.timeout_s
-    if spec.id == "stress":
-        timeout = max(timeout, options.stress_seconds + 60)
-    started = time.monotonic()
-    with tempfile.TemporaryDirectory(prefix="torch-suite-", dir=options.workdir) as folder:
-        outcomes, problem = _launch(spec, options, Path(folder), device, world_size, timeout)
-        result.log = _read_logs(Path(folder), world_size)
-    result.duration_s = round(time.monotonic() - started, 2)
-    _merge(result, outcomes, problem)
-    if result.status == "failed":
+    failed = [outcome for outcome in outcomes if outcome["status"] == "failed"]
+    # Show the rank that found something, not one that only waited for it or was stopped.
+    order = {None: 0, "crash": 1, "timeout": 2, "stopped": 3}
+    failed.sort(key=lambda outcome: order[outcome.get("cause")])
+    skipped = [outcome for outcome in outcomes if outcome["status"] == "skipped"]
+    shown = (failed or skipped or outcomes)[0]
+    result.status = shown["status"]
+    result.reason = shown["reason"]
+    result.facts = shown["facts"]
+    result.measurements = shown["measurements"]
+    if failed:
+        if len(outcomes) > 1:
+            result.reason = f"rank {shown['rank']}: {shown['reason']}"
+            also = sorted(o["rank"] for o in failed[1:] if o.get("cause") != "stopped")
+            if also:
+                result.reason += f" (rank {', '.join(map(str, also))} failed too)"
         result.look_at = list(spec.on_failure)
-    else:
-        result.log = []
+        for outcome in failed[:LOG_RANKS]:
+            prefix = f"[rank {outcome['rank']}] " if len(outcomes) > 1 else ""
+            lines = outcome["log"] + (outcome["traceback"] or "").strip().splitlines()
+            result.log += [prefix + line for line in lines[-LOG_LINES:]]
     return result
 
 
-def _launch(
-    spec: Spec, options: Options, folder: Path, device: str, world_size: int, timeout: float
-) -> tuple[list[dict[str, Any]], str | None]:
-    """Start all ranks and wait. Return their results and a problem that no rank could report."""
-    shared = folder / "shared"
-    shared.mkdir()
-    processes: list[subprocess.Popen[bytes]] = []
-    logs = []
-    problem: str | None = None
-    try:
-        for rank in range(world_size):
-            log = (folder / f"rank{rank}.log").open("wb")
-            logs.append(log)
-            command = [
-                sys.executable,
-                "-m",
-                "torch_suite.worker",
-                spec.entry,
-                *(["--distributed"] if spec.kind == "distributed" else []),
-                f"--device={device}",
-                f"--result={folder / f'rank{rank}.json'}",
-                f"--workdir={shared}",
-                f"--rendezvous={folder / 'rendezvous'}",
-                f"--timeout={timeout}",
-                f"--stress-seconds={options.stress_seconds}",
-            ]
-            processes.append(
-                subprocess.Popen(
-                    command,
-                    stdin=subprocess.DEVNULL,
-                    stdout=log,
-                    stderr=subprocess.STDOUT,
-                    env=_worker_env(rank, world_size),
-                    start_new_session=True,
-                )
-            )
-        problem = _wait(processes, timeout)
-    finally:
-        _stop(processes)
-        for log in logs:
-            log.close()
-    outcomes = []
-    for rank, process in enumerate(processes):
-        path = folder / f"rank{rank}.json"
-        if path.exists():
-            outcomes.append(json.loads(path.read_text(encoding="utf-8")))
-        elif problem is None:
-            where = f"rank {rank}: " if world_size > 1 else ""
-            problem = where + _describe_exit(process.returncode)
-    return outcomes, problem
+def without_gpu(spec: Spec) -> Result:
+    reason = "needs an NVIDIA GPU, and PyTorch sees none"
+    return Result(spec.id, spec.title, "skipped", reason=reason)
 
 
-def _wait(processes: Sequence[subprocess.Popen[bytes]], timeout: float) -> str | None:
-    """Wait for all ranks. When one fails, give the others a moment and then stop waiting."""
-    deadline = time.monotonic() + timeout
-    failed_at: float | None = None
-    while True:
-        codes = [process.poll() for process in processes]
-        if all(code is not None for code in codes):
-            return None
-        now = time.monotonic()
-        if failed_at is None and any(code not in (None, 0) for code in codes):
-            failed_at = now
-        if failed_at is not None and now - failed_at > GRACE_S:
-            return None
-        if now > deadline:
-            running = [str(rank) for rank, code in enumerate(codes) if code is None]
-            if len(processes) == 1:
-                return f"no result after {timeout:g} seconds (time-out)"
-            return f"no result after {timeout:g} seconds (time-out) from rank {', '.join(running)}"
-        time.sleep(0.05)
-
-
-def _read_logs(folder: Path, world_size: int) -> list[str]:
-    lines: list[str] = []
-    for rank in range(world_size):
-        path = folder / f"rank{rank}.log"
-        if not path.exists():
-            continue
-        text = path.read_text(encoding="utf-8", errors="replace").strip()
-        prefix = f"[rank {rank}] " if world_size > 1 else ""
-        lines.extend(prefix + line for line in text.splitlines()[-LOG_LINES:])
-    return lines
-
-
-def _merge(result: Result, outcomes: list[dict[str, Any]], problem: str | None) -> None:
-    failed = [outcome for outcome in outcomes if outcome["status"] == "failed"]
-    skipped = [outcome for outcome in outcomes if outcome["status"] == "skipped"]
-    first = failed[0] if failed else (outcomes[0] if outcomes else None)
-    if first is not None:
-        result.facts = first["facts"]
-        result.measurements = first["measurements"]
-    if failed:
-        where = f"rank {failed[0]['rank']}: " if result.processes > 1 else ""
-        result.reason = where + failed[0]["reason"]
-        if failed[0]["traceback"]:
-            result.log += failed[0]["traceback"].strip().splitlines()[-LOG_LINES:]
-        result.status = "failed"
-    elif problem is not None or not outcomes:
-        result.status = "failed"
-        result.reason = problem or "no process gave a result"
-    elif skipped:
-        result.status = "skipped"
-        result.reason = skipped[0]["reason"]
-    else:
-        result.status = "passed"
+def run_one(spec: Spec, options: Options) -> Result:
+    """Run one test on this machine. Never raises because of what the test does."""
+    device, world_size = plan(spec, options)
+    if spec.needs_gpu and device != "cuda":
+        return without_gpu(spec)
+    started = time.monotonic()
+    with tempfile.TemporaryDirectory(prefix="torch-suite-", dir=options.workdir) as folder:
+        shared = Path(folder) / "shared"
+        shared.mkdir()
+        environments = {rank: local_environment(rank, world_size) for rank in range(world_size)}
+        rendezvous = str(Path(folder) / "rendezvous")
+        outcomes = launch(spec, options, device, environments, rendezvous, shared)
+    return merge(spec, device, outcomes, started)
 
 
 def run_all(
     specs: Sequence[Spec],
     options: Options,
-    on_start: Callable[[Spec], None] = lambda spec: None,
     on_result: Callable[[Result], None] = lambda result: None,
 ) -> list[Result]:
     results = []
     for spec in specs:
-        on_start(spec)
         result = run_one(spec, options)
         results.append(result)
         on_result(result)

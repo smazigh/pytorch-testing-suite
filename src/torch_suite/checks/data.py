@@ -15,6 +15,7 @@ from torch_suite.worker import Context
 
 WORKERS = 2
 SAMPLES = 1000
+SHARED_MEMORY = Path("/dev/shm")  # noqa: S108 - only its size is read
 LARGE_BATCHES = 4
 LARGE_BATCH_MB = 24
 
@@ -128,6 +129,6 @@ def _check_shared_memory(context: Context) -> None:
         f"{total} MB of batches pass through shared memory unchanged",
         f"{total} MB of batches did not arrive intact through shared memory",
     )
-    if Path("/dev/shm").is_dir():
-        disk = os.statvfs("/dev/shm")
+    if SHARED_MEMORY.is_dir():
+        disk = os.statvfs(SHARED_MEMORY)
         context.measure("size of /dev/shm", disk.f_blocks * disk.f_frsize / 2**20, "MB")

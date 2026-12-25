@@ -1,6 +1,6 @@
 name: Tests
 
-# Runs only by hand or for a pull request, never on a plain push.
+# Runs only by hand or for a pull request, never on a plain push. Everything runs on the CPU.
 on:
   workflow_dispatch:
   pull_request:
@@ -8,16 +8,52 @@ on:
 permissions:
   contents: read
 
+env:
+  # The build without CUDA is much smaller. Everything else still comes from PyPI.
+  UV_TORCH_BACKEND: cpu
+
 jobs:
-  command-line:
-    name: Command line without PyTorch
+  lint:
+    name: Lint, types and licences
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
-      - run: python -m torch_suite list
-        env:
-          PYTHONPATH: src
+      - run: pip install uv
+      - run: uv pip install --system -e ".[dev]"
+      - run: ruff check .
+      - run: ruff format --check .
+      - run: mypy
+      - run: python scripts/check_licenses.py
+
+  test:
+    name: Python ${{ matrix.python }}, PyTorch ${{ matrix.torch }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { python: "3.11", torch: "2.8.0" }
+          - { python: "3.13", torch: "2.16.0" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - run: pip install uv
+      - run: uv pip install --system -e ".[dev]" "torch==${{ matrix.torch }}"
+      - run: pytest --cov --cov-report=term
+      - run: torch-suite run --all --json report.json --report report.md
+      - if: always()
+        run: cat report.md >> "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: report-python${{ matrix.python }}-torch${{ matrix.torch }}
+          path: |
+            report.json
+            report.md

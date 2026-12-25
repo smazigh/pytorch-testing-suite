@@ -11,6 +11,7 @@ from torch_suite.environment import one_line
 from torch_suite.runner import Result
 
 SCHEMA_VERSION = 1
+SCREEN_LINES = 12
 WORDS = {"passed": "PASS", "failed": "FAIL", "skipped": "SKIP"}
 VERDICTS = {
     0: "OK: everything that ran passed.",
@@ -61,7 +62,11 @@ def line(result: Result) -> str:
     if result.status != "passed" and result.reason:
         text += f"\n      {result.reason}"
     if result.status == "failed":
+        text += "\n      What to look at:"
         text += "".join(f"\n      - {hint}" for hint in result.look_at)
+        if result.log:
+            text += "\n      End of the log (--report FILE keeps more):"
+            text += "".join(f"\n      | {entry}" for entry in result.log[-SCREEN_LINES:])
     return text
 
 

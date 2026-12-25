@@ -17,17 +17,19 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NoReturn
+from urllib.parse import urlsplit
 
 if TYPE_CHECKING:
     import torch
+    from torch.distributed import Store
 
 
-class CheckFailed(Exception):
+class CheckFailed(Exception):  # noqa: N818 - it is an outcome, not an accident
     """A comparison inside a test came out wrong."""
 
 
-class SkipTest(Exception):
+class SkipTest(Exception):  # noqa: N818
     """The machine lacks something that the test needs."""
 
 
@@ -47,14 +49,17 @@ class Context:
     def expect(self, ok: bool, fact: str, problem: str) -> None:
         """Record ``fact`` if ``ok`` is true. Otherwise fail the test with ``problem``."""
         if not ok:
-            raise CheckFailed(problem)
+            self.fail(problem)
         self.facts.append(fact)
+
+    def fail(self, problem: str) -> NoReturn:
+        raise CheckFailed(problem)
 
     def measure(self, name: str, value: float, unit: str) -> None:
         """Record a number for information. It never decides between pass and fail."""
         self.measurements[name] = {"value": round(float(value), 3), "unit": unit}
 
-    def skip(self, reason: str) -> None:
+    def skip(self, reason: str) -> NoReturn:
         raise SkipTest(reason)
 
 
@@ -67,40 +72,80 @@ def load(entry: str) -> Callable[[Context], None]:
     return function
 
 
-def execute(entry: str, context: Context) -> dict[str, Any]:
-    """Run the test and describe the outcome as plain data."""
+def execute(entry: str, prepare: Callable[[], Context]) -> dict[str, Any]:
+    """Prepare and run a test, and describe the outcome as plain data.
+
+    The preparation is inside as well: a PyTorch that does not import, or processes that cannot
+    reach each other, are findings and not accidents.
+    """
     started = time.monotonic()
     outcome: dict[str, Any] = {"status": "passed", "reason": None, "traceback": None}
+    context: Context | None = None
     try:
+        context = prepare()
         load(entry)(context)
     except SkipTest as skipped:
         outcome.update(status="skipped", reason=str(skipped))
     except CheckFailed as failed:
         outcome.update(status="failed", reason=str(failed))
-    except Exception as error:  # noqa: BLE001 - any error at all means that the test failed
+    except Exception as error:
         outcome.update(
             status="failed",
             reason=f"{type(error).__name__}: {error}".strip(),
             traceback=traceback.format_exc(),
         )
     outcome.update(
-        rank=context.rank,
-        device=str(context.device),
-        facts=context.facts,
-        measurements=context.measurements,
+        facts=context.facts if context else [],
+        measurements=context.measurements if context else {},
         duration_s=round(time.monotonic() - started, 3),
     )
     return outcome
 
 
-def pick_device(kind: str, local_rank: int) -> torch.device:
+def meeting_point(address: str, world_size: int, timeout: timedelta) -> Store:
+    """Open the store through which the ranks of one test find each other.
+
+    ``address`` is a file for ranks on one machine, or ``tcp://host:port/prefix`` for ranks that
+    torchrun has started, where the store already exists.
+    """
+    import torch.distributed as dist
+
+    if address.startswith("tcp://"):
+        url = urlsplit(address)
+        assert url.hostname is not None
+        assert url.port is not None
+        server = dist.TCPStore(url.hostname, url.port, is_master=False, timeout=timeout)
+        return dist.PrefixStore(url.path.strip("/"), server)
+    return dist.FileStore(address, world_size)
+
+
+def _prepare(args: argparse.Namespace, rank: int, world_size: int) -> Context:
     import torch
 
-    if kind == "cuda":
-        device = torch.device("cuda", local_rank)
+    device = torch.device("cpu")
+    if args.device == "cuda":
+        device = torch.device("cuda", int(os.environ.get("LOCAL_RANK", "0")))
         torch.cuda.set_device(device)
-        return device
-    return torch.device("cpu")
+    context = Context(
+        device=device,
+        workdir=args.workdir,
+        rank=rank,
+        world_size=world_size,
+        stress_seconds=args.stress_seconds,
+    )
+    if args.distributed:
+        import torch.distributed as dist
+
+        context.backend = "nccl" if args.device == "cuda" else "gloo"
+        timeout = timedelta(seconds=args.timeout)
+        dist.init_process_group(
+            context.backend,
+            store=meeting_point(args.rendezvous, world_size, timeout),
+            rank=rank,
+            world_size=world_size,
+            timeout=timeout,
+        )
+    return context
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -110,39 +155,23 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--device", choices=("cpu", "cuda"), required=True)
     parser.add_argument("--result", type=Path, required=True)
     parser.add_argument("--workdir", type=Path, required=True)
-    parser.add_argument("--rendezvous", type=Path)
+    parser.add_argument("--rendezvous", help="a file, or tcp://host:port/prefix")
     parser.add_argument("--timeout", type=float, default=120.0)
     parser.add_argument("--stress-seconds", type=float, default=20.0)
     args = parser.parse_args(argv)
-
     rank = int(os.environ.get("RANK", "0"))
     world_size = int(os.environ.get("WORLD_SIZE", "1"))
-    context = Context(
-        device=pick_device(args.device, int(os.environ.get("LOCAL_RANK", "0"))),
-        workdir=args.workdir,
-        rank=rank,
-        world_size=world_size,
-        stress_seconds=args.stress_seconds,
-    )
 
-    if args.distributed:
-        import torch.distributed as dist
-
-        context.backend = "nccl" if args.device == "cuda" else "gloo"
-        dist.init_process_group(
-            context.backend,
-            init_method=args.rendezvous.resolve().as_uri(),
-            rank=rank,
-            world_size=world_size,
-            timeout=timedelta(seconds=args.timeout),
-        )
-    outcome = execute(args.entry, context)
+    outcome = execute(args.entry, lambda: _prepare(args, rank, world_size))
+    outcome["rank"] = rank
     # The result goes to disk before the process group closes: a peer that failed can make the
     # closing step hang, and the reason must not be lost.
     partial = args.result.with_suffix(".partial")
     partial.write_text(json.dumps(outcome), encoding="utf-8")
     partial.replace(args.result)
     if args.distributed and outcome["status"] != "failed":
+        import torch.distributed as dist
+
         dist.destroy_process_group()
     return 1 if outcome["status"] == "failed" else 0
 

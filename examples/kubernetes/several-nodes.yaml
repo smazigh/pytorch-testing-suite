@@ -1,0 +1,68 @@
+# Check the GPUs of two nodes and the network between them. Needs no operator.
+# Not yet run on a real Kubernetes cluster.
+#
+#   kubectl apply -f several-nodes.yaml
+#   kubectl logs -f job/torch-suite-nodes     # the pod with index 0 prints the results
+#
+# For more nodes change completions, parallelism and --nnodes together.
+apiVersion: v1
+kind: Service
+metadata:
+  name: torch-suite-nodes
+spec:
+  clusterIP: None
+  # The pods look each other up before they are ready.
+  publishNotReadyAddresses: true
+  selector:
+    job-name: torch-suite-nodes
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: torch-suite-nodes
+spec:
+  completions: 2
+  parallelism: 2
+  completionMode: Indexed
+  backoffLimit: 0
+  template:
+    spec:
+      subdomain: torch-suite-nodes
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      # One pod on each node.
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  job-name: torch-suite-nodes
+      containers:
+        - name: torch-suite
+          image: pytorch/pytorch:2.9.1-cuda12.8-cudnn9-runtime
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -e
+              pip install --quiet https://github.com/smazigh/pytorch-testing-suite/archive/refs/heads/main.zip
+              exec torchrun \
+                --nnodes=2 \
+                --nproc-per-node=8 \
+                --node-rank="$JOB_COMPLETION_INDEX" \
+                --master-addr=torch-suite-nodes-0.torch-suite-nodes \
+                --master-port=29500 \
+                -m torch_suite run --all --require-gpus 8
+          resources:
+            limits:
+              cpu: "32"
+              memory: 64Gi
+              nvidia.com/gpu: 8
+          volumeMounts:
+            - name: shared-memory
+              mountPath: /dev/shm
+      volumes:
+        - name: shared-memory
+          emptyDir:
+            medium: Memory
+            sizeLimit: 8Gi

@@ -91,10 +91,13 @@ def _operations(context: Context, size: int) -> dict[str, Callable[[], tuple[Ten
 
     def send_and_receive() -> tuple[Tensor, Tensor]:
         value = torch.empty(size, device=device)
-        sending = dist.isend(mine, dst=(rank + 1) % world)
-        dist.recv(value, src=(rank - 1) % world)
-        if sending is not None:
-            sending.wait()
+        # In one batch: if every rank first sent and then received, NCCL would wait for ever.
+        batch = [
+            dist.P2POp(dist.isend, mine, (rank + 1) % world),
+            dist.P2POp(dist.irecv, value, (rank - 1) % world),
+        ]
+        for work in dist.batch_isend_irecv(batch):
+            work.wait()
         return value, everyone[(rank - 1) % world]
 
     return {
@@ -124,9 +127,7 @@ def run_collectives(context: Context) -> None:
                     break
                 raise
             if not torch.equal(arrived, expected):
-                context.expect(
-                    False, "", f"{name} with {size:,} numbers gave wrong values on this rank"
-                )
+                context.fail(f"{name} with {size:,} numbers gave wrong values on this rank")
         else:
             checked.append(name)
     context.expect(
@@ -259,7 +260,6 @@ def _shard(model: TinyTransformer, context: Context) -> TinyTransformer:
         from torch.distributed.fsdp import fully_shard
     except ImportError:
         context.skip("this PyTorch has no torch.distributed.fsdp.fully_shard (FSDP2)")
-        raise
     from torch.distributed.device_mesh import init_device_mesh
 
     mesh = init_device_mesh(context.device.type, (context.world_size,))
@@ -302,8 +302,9 @@ def run_fsdp(context: Context) -> None:
         f"{whole_count:,}; this process holds {local_count:,}",
     )
 
-    alone_optimizer = torch.optim.AdamW(alone.parameters(), lr=1e-3)
-    sharded_optimizer = torch.optim.AdamW(sharded.parameters(), lr=1e-3)
+    # Not Adam: it divides by the size of the gradient, which blows up harmless rounding.
+    alone_optimizer = torch.optim.SGD(alone.parameters(), lr=0.05, momentum=0.9)
+    sharded_optimizer = torch.optim.SGD(sharded.parameters(), lr=0.05, momentum=0.9)
     generator = torch.Generator().manual_seed(1)
     steps = 10
     worst = 0.0

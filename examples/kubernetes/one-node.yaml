@@ -1,0 +1,52 @@
+# Check every GPU of one node. Not yet run on a real Kubernetes cluster.
+#
+#   kubectl apply -f one-node.yaml
+#   kubectl logs -f job/torch-suite
+#   kubectl wait --for=condition=complete job/torch-suite --timeout=30m
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: torch-suite
+spec:
+  # A machine that fails a test will fail it again: stop at once. A pod that was moved away for
+  # another reason is started again.
+  backoffLimit: 2
+  podFailurePolicy:
+    rules:
+      - action: FailJob
+        onExitCodes:
+          containerName: torch-suite
+          operator: In
+          values: [1, 2, 3]
+      - action: Ignore
+        onPodConditions:
+          - type: DisruptionTarget
+  template:
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      containers:
+        - name: torch-suite
+          # Any image with PyTorch 2.8 or newer and Python 3.11 or newer will do. Best is the one
+          # that your training jobs use.
+          image: pytorch/pytorch:2.9.1-cuda12.8-cudnn9-runtime
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -e
+              pip install --quiet https://github.com/smazigh/pytorch-testing-suite/archive/refs/heads/main.zip
+              exec torch-suite run --all --require-gpus 8
+          resources:
+            limits:
+              cpu: "32"
+              memory: 64Gi
+              nvidia.com/gpu: 8
+          volumeMounts:
+            - name: shared-memory
+              mountPath: /dev/shm
+      volumes:
+        # Without this /dev/shm has 64 MB, and DataLoader workers crash with a bus error.
+        - name: shared-memory
+          emptyDir:
+            medium: Memory
+            sizeLimit: 8Gi

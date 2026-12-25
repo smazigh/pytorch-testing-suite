@@ -17,11 +17,15 @@ def granted_gpus(dev: Path = Path("/dev")) -> int:
     """Count the NVIDIA GPUs that this system or container may use.
 
     The driver makes one device file for each. A container only gets the files of the GPUs that it
-    was given, so a CPU-only container on a GPU host correctly counts as zero.
+    was given, and Slurm forbids the use of the others. So a job without a GPU on a GPU machine
+    correctly counts as zero.
     """
     if not dev.is_dir():
         return 0
-    return sum(re.fullmatch(r"nvidia\d+", entry.name) is not None for entry in dev.iterdir())
+    return sum(
+        re.fullmatch(r"nvidia\d+", entry.name) is not None and os.access(entry, os.R_OK | os.W_OK)
+        for entry in dev.iterdir()
+    )
 
 
 def visible_limit(setting: str | None, granted: int) -> int:

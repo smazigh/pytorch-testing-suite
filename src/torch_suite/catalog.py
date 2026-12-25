@@ -50,6 +50,8 @@ SPECS: tuple[Spec, ...] = (
             "later 'skipped: no GPU' is true and not a broken driver."
         ),
         on_failure=(
+            "PyTorch cannot be imported: install it again in a new virtual environment, and check "
+            "with 'which python' that this is the one in use.",
             "PyTorch sees fewer GPUs than the system: you may have the CPU-only build. Compare "
             "'python -c \"import torch; print(torch.version.cuda)\"' with the CUDA version that "
             "'nvidia-smi' prints.",

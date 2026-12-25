@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -55,7 +54,7 @@ class Job:
         # Write next to the target and rename, so that a crash cannot leave half a file.
         partial = path.with_suffix(".partial")
         torch.save(state, partial)
-        os.replace(partial, path)
+        partial.replace(path)
 
     def load(self, path: Path, context: Context) -> None:
         state = torch.load(path, map_location="cpu", weights_only=True)
@@ -116,7 +115,7 @@ def run(context: Context) -> None:
     try:
         torch.load(path, map_location="cpu", weights_only=True)
         refused = False
-    except Exception:  # noqa: BLE001 - which error it is depends on the PyTorch version
+    except Exception:  # which error it is depends on the PyTorch version
         refused = True
     context.expect(
         refused,

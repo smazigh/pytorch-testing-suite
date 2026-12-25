@@ -22,7 +22,9 @@ def exact_matrices(size: int, device: torch.device) -> tuple[Tensor, Tensor]:
     assert 7 * 7 * size < 2**24
     generator = torch.Generator().manual_seed(0)
     left, right = (
-        torch.randint(-7, 8, (size, size), generator=generator).to(device, torch.float32)
+        torch.randint(-7, 8, (size, size), dtype=torch.int8, generator=generator).to(
+            device, torch.float32
+        )
         for _ in range(2)
     )
     return left, right
@@ -31,11 +33,13 @@ def exact_matrices(size: int, device: torch.device) -> tuple[Tensor, Tensor]:
 def agrees_with_checksum(left: Tensor, right: Tensor, product: Tensor) -> bool:
     """Check a matrix product with Freivalds' method: compare both sides times a test vector."""
     generator = torch.Generator().manual_seed(1)
-    vector = torch.randint(0, 2, (left.shape[0], 1), generator=generator)
-    left, right, product, vector = (
-        tensor.to("cpu", torch.float64) for tensor in (left, right, product, vector)
-    )
-    return torch.equal(product @ vector, left @ (right @ vector))
+    vector = torch.randint(0, 2, (left.shape[0], 1), generator=generator).double()
+
+    def times(matrix: Tensor, column: Tensor) -> Tensor:
+        # On the CPU, and in slices, because a GPU can hold larger matrices than the host.
+        return torch.cat([part.cpu().double() @ column for part in matrix.split(1024)])
+
+    return torch.equal(times(product, vector), times(left, times(right, vector)))
 
 
 def run(context: Context) -> None:
@@ -60,15 +64,14 @@ def run(context: Context) -> None:
         speeds.append(2 * size**3 / (time.monotonic() - before) / 1e9)
         if not same:
             wrong = int((product != expected).sum())
-            context.expect(
-                False,
-                "",
+            context.fail(
                 f"product number {len(speeds)} differs from the first one in {wrong} of "
-                f"{size * size} values, {elapsed:.0f} seconds after the start",
+                f"{size * size:,} values, {elapsed:.0f} seconds after the start"
             )
     context.expect(
         len(speeds) > 0,
-        f"{len(speeds)} more products in {context.stress_seconds:g} seconds are identical to it",
+        f"{len(speeds)} more products in {context.stress_seconds:g} seconds are all identical to "
+        "the first",
         "no product was finished in the time given",
     )
     context.measure("average speed", sum(speeds) / len(speeds), "GFLOP/s")
