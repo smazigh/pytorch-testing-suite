@@ -62,7 +62,13 @@ def reversal_batch(
 
 
 def token_loss(logits: Tensor, answer: Tensor) -> Tensor:
-    return F.cross_entropy(logits.reshape(-1, VOCABULARY), answer.reshape(-1))
+    """The mean cross entropy, always in 32 bits.
+
+    The built-in loss is not used, because PyTorch documents that its CUDA version refuses to run
+    in deterministic mode.
+    """
+    right = answer.unsqueeze(-1) == torch.arange(VOCABULARY, device=answer.device)
+    return -(F.log_softmax(logits.float(), dim=-1) * right).sum(-1).mean()
 
 
 def largest_difference(left: Tensor, right: Tensor) -> float:

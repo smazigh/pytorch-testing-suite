@@ -10,7 +10,7 @@ import torch
 from torch import Tensor
 
 from torch_suite.checks import install, stress
-from torch_suite.checks.models import largest_difference
+from torch_suite.checks.models import VOCABULARY, largest_difference, token_loss
 
 CPU = torch.device("cpu")
 
@@ -44,6 +44,18 @@ def test_cuda_visible_devices(setting: str | None, granted: int, expected: int) 
 def test_difference_is_relative_and_sees_nan() -> None:
     assert largest_difference(torch.tensor([100.0, 1.0]), torch.tensor([100.0, 2.0])) == 0.01
     assert largest_difference(torch.tensor([float("nan")]), torch.ones(1)) == float("inf")
+
+
+def test_our_loss_equals_the_built_in_one() -> None:
+    torch.manual_seed(0)
+    logits = torch.randn(4, 8, VOCABULARY, requires_grad=True)
+    answer = torch.randint(0, VOCABULARY, (4, 8))
+    ours = token_loss(logits, answer)
+    built_in = torch.nn.functional.cross_entropy(logits.reshape(-1, VOCABULARY), answer.reshape(-1))
+    assert torch.allclose(ours, built_in)
+    assert torch.allclose(
+        torch.autograd.grad(ours, logits)[0], torch.autograd.grad(built_in, logits)[0], atol=1e-7
+    )
 
 
 def test_checksum_finds_a_wrong_product() -> None:
