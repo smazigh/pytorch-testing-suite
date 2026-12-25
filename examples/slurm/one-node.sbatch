@@ -17,6 +17,7 @@
 set -euo pipefail
 
 # Change this line to the environment in which you installed the suite.
+# shellcheck source=/dev/null
 source "${TORCH_SUITE_VENV:-$HOME/torch-suite}/bin/activate"
 
 torch-suite run --all \
