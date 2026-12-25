@@ -224,27 +224,33 @@ def _outcome(folder: Path, rank: int, code: int, timed_out_after: float | None) 
     """Read what a rank wrote down, or say how it ended if it wrote nothing."""
     log = (folder / f"{rank}.log").read_text(encoding="utf-8", errors="replace")
     path = folder / f"{rank}.json"
-    if path.exists():
-        outcome: Outcome = json.loads(path.read_text(encoding="utf-8"))
-    else:
+    outcome: Outcome = {"status": "failed", "traceback": None, "facts": [], "measurements": {}}
+    finished = path.exists()
+    if finished:
+        outcome = json.loads(path.read_text(encoding="utf-8"))
+    # A process that breaks while it closes fails a real job too, so it cannot count as passed.
+    if not finished or (code != 0 and outcome["status"] != "failed"):
         if timed_out_after is not None and code < 0:
             reason, cause = f"no result after {timed_out_after:g} seconds (time-out)", "timeout"
+            if finished:
+                reason = f"the process did not end within {timed_out_after:g} seconds (time-out)"
         elif code in (-signal.SIGTERM, -signal.SIGKILL) and timed_out_after is None:
             # The runner ended it because another rank failed, or something outside did.
             reason, cause = describe_exit(code), "stopped"
         else:
             reason, cause = describe_exit(code), "crash"
-        outcome = {"status": "failed", "reason": reason, "cause": cause, "traceback": None}
-        outcome.update(facts=[], measurements={})
+        if finished:
+            reason = f"all comparisons passed, but then {reason}"
+        outcome.update(status="failed", reason=reason, cause=cause)
     outcome["rank"] = rank
     outcome["log"] = log.strip().splitlines()[-LOG_LINES:]
     return outcome
 
 
 def describe_exit(code: int) -> str:
-    """Say in words how a process ended that gave no result."""
+    """Say in words how a process ended."""
     if code >= 0:
-        return f"the process stopped with exit code {code} and gave no result"
+        return f"the process stopped with exit code {code}"
     try:
         name = signal.Signals(-code).name
     except ValueError:

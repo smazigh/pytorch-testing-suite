@@ -124,7 +124,14 @@ def test_a_crash_is_named(make_spec: MakeSpec) -> None:
 def test_leaving_without_a_result_is_a_failure(make_spec: MakeSpec) -> None:
     result = run_one(make_spec("samples:leaves"), Options())
     assert result.status == "failed"
-    assert "gave no result" in (result.reason or "")
+    assert result.reason == "the process stopped with exit code 0"
+
+
+@pytest.mark.workers
+def test_a_crash_after_the_last_comparison_is_a_failure(make_spec: MakeSpec) -> None:
+    result = run_one(make_spec("samples:crashes_while_closing"), Options())
+    assert result.status == "failed"
+    assert result.reason == ("all comparisons passed, but then the process was killed by SIGSEGV")
 
 
 @pytest.mark.workers

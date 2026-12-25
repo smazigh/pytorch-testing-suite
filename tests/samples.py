@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import atexit
 import os
 import signal
 import subprocess
@@ -36,6 +37,11 @@ def skips(context: Context) -> None:
 def crashes(context: Context) -> None:
     print("last words", flush=True)
     os.kill(os.getpid(), signal.SIGSEGV)
+
+
+def crashes_while_closing(context: Context) -> None:
+    context.facts.append("everything is fine")
+    atexit.register(os.kill, os.getpid(), signal.SIGSEGV)
 
 
 def leaves(context: Context) -> None:
