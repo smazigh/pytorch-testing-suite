@@ -116,7 +116,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="processes for distributed tests (default: one per GPU, or 2 on the CPU)",
     )
     run.add_argument(
-        "--timeout", type=_seconds, metavar="S", help="seconds before a test counts as hanging"
+        "--timeout",
+        type=_seconds,
+        metavar="S",
+        help="seconds before a test counts as hanging (default: 300)",
     )
     run.add_argument(
         "--stress-seconds",
@@ -186,8 +189,6 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     if args.test and (args.all or args.quick):
         parser.error("give test names, or --quick, or --all, but not both")
     specs = _select(args.test, args.all, parser)
-    # Slurm and Kubernetes end a job with SIGTERM. Leave in order, so that no worker stays behind.
-    signal.signal(signal.SIGTERM, lambda number, frame: sys.exit(128 + number))
     place = cluster.find_place(os.environ)
     if place is not None and args.nproc is not None:
         parser.error("--nproc: torchrun sets the number of processes, with --nproc-per-node")
@@ -276,12 +277,16 @@ def _write(
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.command == "list":
+        return _list(args.json)
+    if args.command == "explain":
+        return _explain(_select(args.test, everything=True, parser=parser))
+    # Slurm and Kubernetes end a job with SIGTERM. Leave in order, so that no worker stays behind.
+    before = signal.signal(signal.SIGTERM, lambda number, frame: sys.exit(128 + number))
     try:
-        if args.command == "list":
-            return _list(args.json)
-        if args.command == "explain":
-            return _explain(_select(args.test, everything=True, parser=parser))
         return _run(args, parser)
     except KeyboardInterrupt:
         print("\nStopped.", file=sys.stderr)
         return EXIT_INTERRUPTED
+    finally:
+        signal.signal(signal.SIGTERM, before)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import os
 import signal
 import subprocess
@@ -86,16 +87,29 @@ def exit_code(results: Sequence[Result]) -> int:
     return EXIT_OK
 
 
+def usable_cpus(quota_file: Path = Path("/sys/fs/cgroup/cpu.max")) -> int:
+    """How many CPU cores this process may use, also inside a container with a CPU limit.
+
+    PyTorch looks at the cores of the machine and not at the limit. With 64 threads on 2 cores the
+    threads mostly wait for each other, and small tests take minutes.
+    """
+    cpus = len(os.sched_getaffinity(0)) if sys.platform == "linux" else os.cpu_count() or 1
+    with contextlib.suppress(OSError, ValueError):
+        quota, period = quota_file.read_text(encoding="utf-8").split()
+        cpus = min(cpus, math.ceil(int(quota) / int(period)))  # 'max' is not a number: no limit
+    return max(cpus, 1)
+
+
 def local_environment(rank: int, world_size: int) -> dict[str, str]:
     """The settings for a worker when all ranks are on this machine."""
     changes = {"RANK": str(rank), "LOCAL_RANK": str(rank), "WORLD_SIZE": str(world_size)}
-    if world_size > 1:
-        # The loopback interface always works, also when the host name does not resolve, which is
-        # common in containers and on laptops.
-        if Path("/sys/class/net/lo").exists():
-            changes["GLOO_SOCKET_IFNAME"] = os.environ.get("GLOO_SOCKET_IFNAME", "lo")
-        # One thread per rank, as torchrun does, so that ranks do not fight over the CPU.
-        changes["OMP_NUM_THREADS"] = os.environ.get("OMP_NUM_THREADS", "1")
+    # The loopback interface always works, also when the host name does not resolve, which is
+    # common in containers and on laptops.
+    if world_size > 1 and Path("/sys/class/net/lo").exists():
+        changes["GLOO_SOCKET_IFNAME"] = os.environ.get("GLOO_SOCKET_IFNAME", "lo")
+    # With several ranks one thread each, as torchrun does, so that they do not fight over the CPU.
+    threads = 1 if world_size > 1 else usable_cpus()
+    changes["OMP_NUM_THREADS"] = os.environ.get("OMP_NUM_THREADS", str(threads))
     return changes
 
 

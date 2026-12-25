@@ -97,7 +97,9 @@ def run(context: Context) -> None:
     ranks = 4
     shards = []
     for rank in range(ranks):
-        sampler = DistributedSampler(Numbers(), num_replicas=ranks, rank=rank, seed=3)
+        sampler: DistributedSampler[int] = DistributedSampler(
+            Numbers(), num_replicas=ranks, rank=rank, seed=3
+        )
         sampler.set_epoch(1)
         shards.append(list(sampler))
     context.expect(

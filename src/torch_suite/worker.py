@@ -171,7 +171,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--result", type=Path, required=True)
     parser.add_argument("--workdir", type=Path, required=True)
     parser.add_argument("--rendezvous", help="a file, or tcp://host:port/prefix")
-    parser.add_argument("--timeout", type=float, default=120.0)
+    parser.add_argument("--timeout", type=float, default=300.0)
     parser.add_argument("--stress-seconds", type=float, default=20.0)
     args = parser.parse_args(argv)
     rank = int(os.environ.get("RANK", "0"))

@@ -32,7 +32,8 @@ class Spec:
     on_failure: tuple[str, ...]
     quick: bool = True
     needs_gpu: bool = False
-    timeout_s: int = 120
+    # Long enough for a busy machine. A hang is rare, a false alarm would cost trust.
+    timeout_s: int = 300
 
 
 SPECS: tuple[Spec, ...] = (
@@ -269,7 +270,6 @@ SPECS: tuple[Spec, ...] = (
             "Run it alone with a longer time: 'torch-suite run stress --stress-seconds 600'.",
         ),
         quick=False,
-        timeout_s=120,
     ),
     Spec(
         id="gpu-memory",
@@ -288,7 +288,6 @@ SPECS: tuple[Spec, ...] = (
         ),
         quick=False,
         needs_gpu=True,
-        timeout_s=300,
     ),
 )
 

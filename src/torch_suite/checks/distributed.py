@@ -5,7 +5,7 @@ from __future__ import annotations
 import copy
 import time
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import torch
 import torch.distributed as dist
@@ -19,6 +19,9 @@ from torch_suite.checks.models import (
     token_loss,
 )
 from torch_suite.worker import Context
+
+if TYPE_CHECKING:
+    from torch.distributed.tensor import DTensor
 
 # Sharding changes the order in which numbers are added, so the last digits may differ.
 TOLERANCE = 1e-4
@@ -269,9 +272,16 @@ def _shard(model: TinyTransformer, context: Context) -> TinyTransformer:
     return model
 
 
+def _shares(model: nn.Module) -> dict[str, DTensor]:
+    """FSDP2 turns every weight into a DTensor, which knows its share and can collect the rest."""
+    from torch.distributed.tensor import DTensor
+
+    return {name: value for name, value in model.named_parameters() if isinstance(value, DTensor)}
+
+
 def _whole_weights(model: nn.Module) -> dict[str, Tensor]:
     """Collect the shares of all ranks. Every rank has to call this."""
-    return {name: value.full_tensor() for name, value in model.named_parameters()}  # type: ignore[operator]
+    return {name: share.full_tensor() for name, share in _shares(model).items()}
 
 
 def _train_step(
@@ -291,7 +301,7 @@ def run_fsdp(context: Context) -> None:
     sharded = _shard(copy.deepcopy(alone), context)
 
     whole_count = sum(parameter.numel() for parameter in alone.parameters())
-    local_count = sum(p.to_local().numel() for p in sharded.parameters())  # type: ignore[operator]
+    local_count = sum(share.to_local().numel() for share in _shares(sharded).values())
     counts = torch.tensor([local_count], device=context.device)
     dist.all_reduce(counts)
     context.expect(
@@ -371,7 +381,7 @@ def run_sharded_checkpoint(context: Context) -> None:
 
     resumed = start(seed=99)
     model_state, optimizer_state = get_state_dict(*resumed)
-    state = {"model": model_state, "optimizer": optimizer_state}
+    state: dict[str, Any] = {"model": model_state, "optimizer": optimizer_state}
     dcp.load(state, checkpoint_id=folder)
     set_state_dict(*resumed, model_state_dict=state["model"], optim_state_dict=state["optimizer"])
     advance(*resumed, range(5, 10))

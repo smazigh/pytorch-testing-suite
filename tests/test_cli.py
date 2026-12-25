@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import signal
 from pathlib import Path
 from typing import Any
 
@@ -145,6 +146,12 @@ def test_a_broken_torch_still_gives_a_report(
     monkeypatch.setattr(environment, "describe", lambda: broken)
     cli.main(["run", "install"])
     assert "PyTorch cannot be imported: ImportError: libfoo.so" in capsys.readouterr().out
+
+
+def test_the_old_reaction_to_sigterm_comes_back(fake_run: FakeRun) -> None:
+    before = signal.getsignal(signal.SIGTERM)
+    cli.main(["run", "install"])
+    assert signal.getsignal(signal.SIGTERM) is before
 
 
 def test_list_as_json(capsys: pytest.CaptureFixture[str]) -> None:

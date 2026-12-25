@@ -4,13 +4,12 @@ from __future__ import annotations
 
 import contextlib
 import json
-import os
 import platform
 import subprocess
 import sys
 from typing import Any
 
-from torch_suite.runner import describe_exit
+from torch_suite.runner import describe_exit, usable_cpus
 
 
 def describe() -> dict[str, Any]:
@@ -32,17 +31,11 @@ def _basics() -> dict[str, Any]:
     return {
         "python": platform.python_version(),
         "system": f"{platform.system()} {platform.machine()}",
-        "cpus": _usable_cpus(),
+        "cpus": usable_cpus(),
         "torch": None,
         "cuda_build": None,
         "gpus": [],
     }
-
-
-def _usable_cpus() -> int:
-    if sys.platform == "linux":
-        return len(os.sched_getaffinity(0))
-    return os.cpu_count() or 1
 
 
 def collect() -> dict[str, Any]:

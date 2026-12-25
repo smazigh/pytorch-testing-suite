@@ -19,7 +19,7 @@ def test_gpus_are_counted_from_device_files(tmp_path: Path) -> None:
     for name in ("nvidia0", "nvidia1", "nvidia10", "nvidiactl", "nvidia-uvm", "null"):
         (tmp_path / name).touch()
     assert install.granted_gpus(tmp_path) == 3
-    with mock.patch.object(install.os, "access", return_value=False):
+    with mock.patch("os.access", return_value=False):
         assert install.granted_gpus(tmp_path) == 0
     assert install.granted_gpus(tmp_path / "missing") == 0
 

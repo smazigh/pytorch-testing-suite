@@ -81,14 +81,15 @@ def license_of(name: str) -> str:
     if name in KNOWN:
         return KNOWN[name]
     data = metadata.metadata(name)
-    if data.get("License-Expression"):
-        return str(data["License-Expression"])
+    if "License-Expression" in data:
+        return data["License-Expression"]
     for classifier in data.get_all("Classifier") or []:
         if classifier.startswith("License ::"):
             text = classifier.split(" :: ")[-1]
             if text in FREE_TEXT:
                 return FREE_TEXT[text]
-    text = (data.get("License") or "").strip().splitlines()
+    free_text = data["License"] if "License" in data else ""  # noqa: SIM401 - it has no get()
+    text = free_text.strip().splitlines()
     first = text[0] if text else "unknown"
     return FREE_TEXT.get(first, first)
 

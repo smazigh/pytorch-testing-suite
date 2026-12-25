@@ -12,7 +12,16 @@ from pathlib import Path
 import pytest
 
 from torch_suite.catalog import BY_ID, Spec
-from torch_suite.runner import Options, Result, exit_code, launch, merge, plan, run_one
+from torch_suite.runner import (
+    Options,
+    Result,
+    exit_code,
+    launch,
+    merge,
+    plan,
+    run_one,
+    usable_cpus,
+)
 
 MakeSpec = Callable[..., Spec]
 
@@ -49,6 +58,20 @@ def test_exit_code(statuses: list[str], code: int) -> None:
 )
 def test_plan(test: str, options: Options, expected: tuple[str, int]) -> None:
     assert plan(BY_ID[test], options) == expected
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [("150000 100000", 2), ("50000 100000", 1), ("max 100000", None), ("", None), (None, None)],
+)
+def test_a_container_limit_counts(
+    tmp_path: Path, content: str | None, expected: int | None
+) -> None:
+    file = tmp_path / "cpu.max"
+    if content is not None:
+        file.write_text(content, encoding="utf-8")
+    everything = len(os.sched_getaffinity(0))
+    assert usable_cpus(file) == min(expected or everything, everything)
 
 
 def test_a_gpu_test_is_skipped_without_a_gpu() -> None:

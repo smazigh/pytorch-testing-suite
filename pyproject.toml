@@ -73,6 +73,11 @@ strict = true
 files = ["src", "tests", "scripts"]
 python_version = "3.11"
 mypy_path = "tests"
+untyped_calls_exclude = ["torch"]  # PyTorch has no types for parts of its interface
+
+[[tool.mypy.overrides]]
+module = "torch.*"
+implicit_reexport = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
